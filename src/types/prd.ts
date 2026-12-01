@@ -66,6 +66,8 @@ export interface PRDDocument {
   missingInformation: string[];
   assumptions: string[];
   versions: PRDVersion[];
+  googleDocId?: string;
+  googleDocUrl?: string;
   createdAt: string;
   updatedAt: string;
 }

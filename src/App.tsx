@@ -17,6 +17,15 @@ import {
   requestPushPermission,
   sendBrowserPushNotification,
 } from './services/notificationService';
+import {
+  clearGoogleAccessToken,
+  GoogleAuthUser,
+  googleSignIn,
+  googleSignOut,
+  initGoogleAuth,
+} from './services/googleAuthService';
+import { GoogleDocReadResult } from './services/googleDocsService';
+import { getSectionTitle, PRD_SECTION_DEFINITIONS } from './constants/prdSections';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { ToastContainer } from './components/ToastContainer';
@@ -46,6 +55,10 @@ export default function App() {
   const [pushPermission, setPushPermission] = useState<BrowserPushPermission>(() =>
     getPushPermission()
   );
+  const [googleUser, setGoogleUser] = useState<GoogleAuthUser | null>(null);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
+  const [needsGoogleAuth, setNeedsGoogleAuth] = useState<boolean>(true);
+  const [isGoogleLoggingIn, setIsGoogleLoggingIn] = useState<boolean>(false);
 
   const copy = getCopy(settings.language);
   const autosaveTimerRef = useRef<number | null>(null);
@@ -90,6 +103,21 @@ export default function App() {
   useEffect(() => {
     storageService.saveActivePrdId(activePrdId);
   }, [activePrdId]);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (user, token) => {
+        setGoogleUser(user);
+        setGoogleAccessToken(token);
+        setNeedsGoogleAuth(false);
+      },
+      () => {
+        setGoogleAccessToken(null);
+        setNeedsGoogleAuth(true);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -288,6 +316,120 @@ export default function App() {
     );
   };
 
+  const handleGoogleLogin = async () => {
+    setIsGoogleLoggingIn(true);
+    try {
+      const res = await googleSignIn();
+      setGoogleUser(res.user);
+      setGoogleAccessToken(res.accessToken);
+      setNeedsGoogleAuth(false);
+      notify(
+        settings.language === 'id' ? 'Google Docs Terhubung' : 'Google Docs Connected',
+        res.user.email || res.user.displayName || 'Google Account',
+        'success'
+      );
+    } catch (err) {
+      notify(
+        settings.language === 'id' ? 'Login Google Gagal' : 'Google Sign-In Failed',
+        err instanceof Error ? err.message : 'Authentication cancelled or failed',
+        'error'
+      );
+    } finally {
+      setIsGoogleLoggingIn(false);
+    }
+  };
+
+  const handleGoogleLogout = async () => {
+    try {
+      await googleSignOut();
+      setGoogleUser(null);
+      setGoogleAccessToken(null);
+      setNeedsGoogleAuth(true);
+      notify(
+        settings.language === 'id' ? 'Akun Google Terputus' : 'Google Account Disconnected',
+        settings.language === 'id'
+          ? 'Sesi akses Google Docs telah dihapus dari memori.'
+          : 'Google Docs access token cleared from memory.',
+        'info'
+      );
+    } catch (err) {
+      notify(
+        settings.language === 'id' ? 'Gagal Keluar' : 'Sign-Out Failed',
+        err instanceof Error ? err.message : 'Error',
+        'error'
+      );
+    }
+  };
+
+  const handleGoogleAuthExpired = () => {
+    clearGoogleAccessToken();
+    setGoogleAccessToken(null);
+    setNeedsGoogleAuth(true);
+  };
+
+  const handleImportGoogleDocToLibrary = (docResult: GoogleDocReadResult) => {
+    const now = new Date().toISOString();
+    const sections = PRD_SECTION_DEFINITIONS.map((def) => ({
+      number: def.number,
+      key: def.key,
+      title: getSectionTitle(def, settings.language),
+      content:
+        def.number === 1
+          ? docResult.markdownContent || docResult.plainText
+          : def.number === 2
+          ? `${settings.language === 'id' ? 'Sumber Google Docs' : 'Google Docs Source'}: ${docResult.url}`
+          : '',
+      updatedAt: now,
+    }));
+
+    const newPrd: PRDDocument = {
+      id: `prd_gdoc_${Date.now()}`,
+      title: docResult.title,
+      language: settings.language,
+      input: {
+        ...EMPTY_PRD_INPUT,
+        productName: docResult.title,
+        productDescription: docResult.plainText.slice(0, 1200),
+      },
+      sections,
+      missingInformation: [],
+      assumptions: [
+        settings.language === 'id'
+          ? `Diimpor dari Google Docs (${docResult.documentId}). Gunakan tombol Regenerasi Bagian atau AI Tools di Editor untuk melengkapi bagian 2–25.`
+          : `Imported from Google Docs (${docResult.documentId}). Use Regenerate Section or AI Tools in the Editor to flesh out sections 2–25.`,
+      ],
+      versions: [
+        {
+          id: `ver_${Date.now()}`,
+          label: settings.language === 'id' ? 'Impor Awal Google Docs' : 'Initial Google Docs Import',
+          createdAt: now,
+          sections,
+        },
+      ],
+      googleDocId: docResult.documentId,
+      googleDocUrl: docResult.url,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const nextPrds = [newPrd, ...prds];
+    setPrds(nextPrds);
+    storageService.savePRDs(nextPrds);
+    setActivePrdId(newPrd.id);
+    setActiveNav('editor');
+    notify(
+      settings.language === 'id' ? 'Google Doc Diimpor ke Pustaka' : 'Google Doc Imported to Library',
+      docResult.title,
+      'success'
+    );
+  };
+
+  const handleAutofillFromGoogleDoc = (docResult: GoogleDocReadResult) => {
+    const snippet = `${docResult.title}\n\n${docResult.plainText.slice(0, 2200)}`;
+    setPendingAutofillIdea(snippet);
+    setActiveNav('create');
+  };
+
   const activePrd = prds.find((p) => p.id === activePrdId) || null;
 
   return (
@@ -355,6 +497,14 @@ export default function App() {
             <PRDLibraryView
               language={settings.language}
               prds={prds}
+              googleUser={googleUser}
+              googleAccessToken={googleAccessToken}
+              needsGoogleAuth={needsGoogleAuth}
+              isGoogleLoggingIn={isGoogleLoggingIn}
+              onGoogleLogin={handleGoogleLogin}
+              onGoogleAuthExpired={handleGoogleAuthExpired}
+              onImportGoogleDocToLibrary={handleImportGoogleDocToLibrary}
+              onAutofillFromGoogleDoc={handleAutofillFromGoogleDoc}
               onOpenPRD={handleOpenPRD}
               onDuplicatePRD={handleDuplicatePRD}
               onDeletePRD={handleDeletePRD}
@@ -368,6 +518,13 @@ export default function App() {
               language={settings.language}
               doc={activePrd}
               autosaveEnabled={settings.autosaveEnabled}
+              googleUser={googleUser}
+              googleAccessToken={googleAccessToken}
+              needsGoogleAuth={needsGoogleAuth}
+              isGoogleLoggingIn={isGoogleLoggingIn}
+              onGoogleLogin={handleGoogleLogin}
+              onGoogleLogout={handleGoogleLogout}
+              onGoogleAuthExpired={handleGoogleAuthExpired}
               onUpdateDocument={handleUpdateDocument}
               onGoToLibrary={() => setActiveNav('library')}
               onNotify={notify}
@@ -394,6 +551,12 @@ export default function App() {
               settings={settings}
               prds={prds}
               pushPermission={pushPermission}
+              googleUser={googleUser}
+              googleAccessToken={googleAccessToken}
+              needsGoogleAuth={needsGoogleAuth}
+              isGoogleLoggingIn={isGoogleLoggingIn}
+              onGoogleLogin={handleGoogleLogin}
+              onGoogleLogout={handleGoogleLogout}
               onUpdateSettings={setSettings}
               onRequestPushPermission={handleRequestPushPermission}
               onTestPush={handleTestPush}

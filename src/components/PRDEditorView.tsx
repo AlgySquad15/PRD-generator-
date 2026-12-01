@@ -5,17 +5,29 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
+  FileText,
   History,
   Loader2,
+  LogOut,
   RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
+  UploadCloud,
   Wand2,
 } from 'lucide-react';
 import { AITransformAction, Language, PRDDocument } from '../types/prd';
 import { getCopy } from '../constants/i18n';
 import { apiService } from '../services/apiService';
+import { GoogleAuthUser } from '../services/googleAuthService';
+import {
+  createGoogleDocFromPRD,
+  GoogleDocReadResult,
+  GoogleDocsAuthError,
+  readGoogleDoc,
+  updateGoogleDocFromPRD,
+} from '../services/googleDocsService';
 import {
   buildFullPRDMarkdown,
   exportMarkdownString,
@@ -25,23 +37,39 @@ import {
   exportToPDF,
 } from '../utils/exportService';
 import { renderSafeMarkdown } from '../utils/markdown';
+import { ConfirmModal } from './ConfirmModal';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface PRDEditorViewProps {
   language: Language;
   doc: PRDDocument | null;
   autosaveEnabled: boolean;
+  googleUser: GoogleAuthUser | null;
+  googleAccessToken: string | null;
+  needsGoogleAuth: boolean;
+  isGoogleLoggingIn: boolean;
+  onGoogleLogin: () => void;
+  onGoogleLogout: () => void;
+  onGoogleAuthExpired: () => void;
   onUpdateDocument: (next: PRDDocument) => void;
   onGoToLibrary: () => void;
   onNotify: (title: string, body: string, type: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
-type EditorTab = 'document' | 'ai_tools' | 'versions' | 'gaps';
+type EditorTab = 'document' | 'ai_tools' | 'google_docs' | 'versions' | 'gaps';
 type ViewMode = 'edit' | 'split' | 'preview';
 
 export const PRDEditorView: React.FC<PRDEditorViewProps> = ({
   language,
   doc,
   autosaveEnabled,
+  googleUser,
+  googleAccessToken,
+  needsGoogleAuth,
+  isGoogleLoggingIn,
+  onGoogleLogin,
+  onGoogleLogout,
+  onGoogleAuthExpired,
   onUpdateDocument,
   onGoToLibrary,
   onNotify,
@@ -60,6 +88,14 @@ export const PRDEditorView: React.FC<PRDEditorViewProps> = ({
   const [aiRunningAction, setAiRunningAction] = useState<AITransformAction | null>(null);
   const [aiToolResult, setAiToolResult] = useState<{ action: AITransformAction; text: string } | null>(null);
   const [aiNotes, setAiNotes] = useState('');
+
+  // Google Docs state
+  const [isCreatingGDoc, setIsCreatingGDoc] = useState(false);
+  const [isUpdatingGDoc, setIsUpdatingGDoc] = useState(false);
+  const [confirmUpdateGDocOpen, setConfirmUpdateGDocOpen] = useState(false);
+  const [gDocInputUrl, setGDocInputUrl] = useState('');
+  const [isReadingGDoc, setIsReadingGDoc] = useState(false);
+  const [readGDocResult, setReadGDocResult] = useState<GoogleDocReadResult | null>(null);
 
   const filteredSections = useMemo(() => {
     if (!doc) return [];
@@ -239,6 +275,110 @@ export const PRDEditorView: React.FC<PRDEditorViewProps> = ({
     }
   };
 
+  const handleCreateGoogleDoc = async () => {
+    if (!googleAccessToken) {
+      onGoogleAuthExpired();
+      return;
+    }
+    setIsCreatingGDoc(true);
+    try {
+      const created = await createGoogleDocFromPRD(doc, language, googleAccessToken);
+      onUpdateDocument({
+        ...doc,
+        googleDocId: created.documentId,
+        googleDocUrl: created.url,
+        updatedAt: new Date().toISOString(),
+      });
+      onNotify(
+        language === 'id' ? 'Google Doc Berhasil Dibuat' : 'Google Doc Created',
+        created.title,
+        'success'
+      );
+    } catch (err) {
+      if (err instanceof GoogleDocsAuthError) {
+        onGoogleAuthExpired();
+      }
+      onNotify(
+        language === 'id' ? 'Gagal Membuat Google Doc' : 'Failed to Create Google Doc',
+        err instanceof Error ? err.message : 'Google Docs API error',
+        'error'
+      );
+    } finally {
+      setIsCreatingGDoc(false);
+    }
+  };
+
+  const handleConfirmedUpdateGoogleDoc = async () => {
+    setConfirmUpdateGDocOpen(false);
+    if (!doc.googleDocId || !googleAccessToken) {
+      if (!googleAccessToken) onGoogleAuthExpired();
+      return;
+    }
+    setIsUpdatingGDoc(true);
+    try {
+      await updateGoogleDocFromPRD(doc.googleDocId, doc, language, googleAccessToken);
+      onUpdateDocument({
+        ...doc,
+        updatedAt: new Date().toISOString(),
+      });
+      onNotify(
+        language === 'id' ? 'Google Doc Diperbarui' : 'Google Doc Updated',
+        doc.title,
+        'success'
+      );
+    } catch (err) {
+      if (err instanceof GoogleDocsAuthError) {
+        onGoogleAuthExpired();
+      }
+      onNotify(
+        language === 'id' ? 'Gagal Memperbarui Google Doc' : 'Failed to Update Google Doc',
+        err instanceof Error ? err.message : 'Google Docs API error',
+        'error'
+      );
+    } finally {
+      setIsUpdatingGDoc(false);
+    }
+  };
+
+  const handleReadGoogleDoc = async () => {
+    const target = gDocInputUrl.trim() || doc.googleDocId || '';
+    if (!target) {
+      onNotify(
+        language === 'id' ? 'URL/ID Kosong' : 'Missing URL or ID',
+        language === 'id'
+          ? 'Tempel tautan atau ID Google Docs terlebih dahulu.'
+          : 'Paste a Google Docs URL or Document ID first.',
+        'warning'
+      );
+      return;
+    }
+    if (!googleAccessToken) {
+      onGoogleAuthExpired();
+      return;
+    }
+    setIsReadingGDoc(true);
+    try {
+      const result = await readGoogleDoc(target, googleAccessToken);
+      setReadGDocResult(result);
+      onNotify(
+        language === 'id' ? 'Google Doc Berhasil Dibaca' : 'Google Doc Loaded',
+        result.title,
+        'success'
+      );
+    } catch (err) {
+      if (err instanceof GoogleDocsAuthError) {
+        onGoogleAuthExpired();
+      }
+      onNotify(
+        language === 'id' ? 'Gagal Membaca Google Doc' : 'Failed to Read Google Doc',
+        err instanceof Error ? err.message : 'Google Docs API error',
+        'error'
+      );
+    } finally {
+      setIsReadingGDoc(false);
+    }
+  };
+
   const aiActions: Array<{ id: AITransformAction; labelId: string; labelEn: string }> = [
     { id: 'improve', labelId: 'Perbaiki PRD (Bagian Aktif)', labelEn: 'Improve Active Section' },
     { id: 'expand', labelId: 'Perluas Kebutuhan', labelEn: 'Expand Requirements' },
@@ -301,6 +441,18 @@ export const PRDEditorView: React.FC<PRDEditorViewProps> = ({
             >
               <Wand2 className="w-3.5 h-3.5" />
               AI Tools
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('google_docs')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap inline-flex items-center gap-1 ${
+                activeTab === 'google_docs'
+                  ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Google Docs
             </button>
             <button
               type="button"
@@ -703,6 +855,217 @@ export const PRDEditorView: React.FC<PRDEditorViewProps> = ({
         </div>
       )}
 
+      {/* Google Docs Workspace Tab */}
+      {activeTab === 'google_docs' && (
+        <div className="space-y-5">
+          {/* Google Account Connection Card */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1325] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {language === 'id' ? 'Integrasi Google Docs' : 'Google Docs Integration'}
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+                {needsGoogleAuth || !googleAccessToken
+                  ? language === 'id'
+                    ? 'Masuk dengan akun Google untuk mengekspor PRD 25 bagian ke Google Docs, memperbarui dokumen tertaut, atau membaca isi Google Docs.'
+                    : 'Sign in with Google to export this 25-section PRD to Google Docs, update linked documents, or read content from Google Docs.'
+                  : `${language === 'id' ? 'Terhubung sebagai' : 'Connected as'} ${
+                      googleUser?.displayName || googleUser?.email || 'Google Account'
+                    }${googleUser?.email ? ` (${googleUser.email})` : ''}`}
+              </p>
+            </div>
+
+            {needsGoogleAuth || !googleAccessToken ? (
+              <GoogleSignInButton
+                onClick={onGoogleLogin}
+                disabled={isGoogleLoggingIn}
+                label={
+                  isGoogleLoggingIn
+                    ? language === 'id'
+                      ? 'Menghubungkan...'
+                      : 'Signing in...'
+                    : 'Sign in with Google'
+                }
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={onGoogleLogout}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {language === 'id' ? 'Putuskan Akun' : 'Sign Out'}
+              </button>
+            )}
+          </section>
+
+          {!needsGoogleAuth && googleAccessToken && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Export / Sync PRD to Google Docs */}
+              <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1325] p-6 space-y-4">
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  {language === 'id' ? 'Ekspor & Sinkronisasi ke Google Docs' : 'Export & Sync to Google Docs'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {language === 'id'
+                    ? 'Buat dokumen Google Docs baru dengan judul terstruktur (Heading 1/2), Daftar Isi, 25 bagian PRD, dan lampiran asumsi.'
+                    : 'Create a new Google Doc formatted with native Headings, Table of Contents, all 25 PRD sections, and assumptions appendix.'}
+                </p>
+
+                <button
+                  type="button"
+                  disabled={isCreatingGDoc || isUpdatingGDoc}
+                  onClick={handleCreateGoogleDoc}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {isCreatingGDoc ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <UploadCloud className="w-4 h-4" />
+                  )}
+                  {language === 'id' ? 'Buat Google Doc Baru' : 'Create New Google Doc'}
+                </button>
+
+                {doc.googleDocId && doc.googleDocUrl && (
+                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                    <div className="text-xs text-slate-600 dark:text-slate-400">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {language === 'id' ? 'Google Doc Tertaut:' : 'Linked Google Doc:'}
+                      </span>
+                      <p className="mt-1 font-mono text-[11px] break-all text-slate-500 dark:text-slate-400">
+                        ID: {doc.googleDocId}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={doc.googleDocUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        {language === 'id' ? 'Buka di Google Docs' : 'Open in Google Docs'}
+                      </a>
+
+                      <button
+                        type="button"
+                        disabled={isUpdatingGDoc || isCreatingGDoc}
+                        onClick={() => setConfirmUpdateGDocOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-amber-700 dark:text-amber-300 border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {isUpdatingGDoc ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        {language === 'id' ? 'Perbarui Google Doc Tertaut' : 'Update Linked Google Doc'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Read / Import from Google Docs */}
+              <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1325] p-6 space-y-4">
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  {language === 'id' ? 'Baca Konten dari Google Docs' : 'Read Content from Google Docs'}
+                </h3>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={gDocInputUrl}
+                    onChange={(e) => setGDocInputUrl(e.target.value)}
+                    placeholder={
+                      language === 'id'
+                        ? 'Tempel URL Google Docs (https://docs.google.com/document/d/...) atau Document ID'
+                        : 'Paste Google Docs URL (https://docs.google.com/document/d/...) or Document ID'
+                    }
+                    className="flex-1 px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#060B18] border border-slate-200 dark:border-slate-700/80 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={isReadingGDoc}
+                    onClick={handleReadGoogleDoc}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    {isReadingGDoc ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5" />
+                    )}
+                    {language === 'id' ? 'Baca Dokumen' : 'Read Document'}
+                  </button>
+                </div>
+
+                {readGDocResult ? (
+                  <div className="space-y-3 pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                      <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                        {readGDocResult.title}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={readGDocResult.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Google Docs
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(readGDocResult.markdownContent, 'gdoc_read')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                        >
+                          {copiedId === 'gdoc_read' ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          {copy.assistant.copyOutput}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSectionContentChange(readGDocResult.markdownContent);
+                            setActiveTab('document');
+                            onNotify(
+                              language === 'id' ? 'Konten Diterapkan' : 'Content Applied',
+                              `${activeSection.number}. ${activeSection.title}`,
+                              'success'
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 whitespace-nowrap"
+                        >
+                          {copy.editor.applyToSection} (#{activeSection.number})
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      className="prd-prose max-h-[380px] overflow-y-auto pr-2"
+                      dangerouslySetInnerHTML={{
+                        __html: renderSafeMarkdown(
+                          readGDocResult.markdownContent ||
+                            (language === 'id' ? '_Dokumen kosong._' : '_Empty document._')
+                        ),
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <p className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {language === 'id'
+                      ? 'Masukkan tautan Google Docs milik Anda untuk membaca dan menyalin atau menerapkannya ke bagian PRD.'
+                      : 'Enter one of your Google Docs URLs to inspect, copy, or apply its contents into the active PRD section.'}
+                  </p>
+                )}
+              </section>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Version History Tab */}
       {activeTab === 'versions' && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1325] p-6">
@@ -732,6 +1095,21 @@ export const PRDEditorView: React.FC<PRDEditorViewProps> = ({
           </div>
         </section>
       )}
+
+      <ConfirmModal
+        open={confirmUpdateGDocOpen}
+        danger={false}
+        title={language === 'id' ? 'Perbarui Isi Google Doc Tertaut?' : 'Overwrite Linked Google Doc?'}
+        description={
+          language === 'id'
+            ? `Tindakan ini akan mengganti seluruh isi dokumen Google Docs (${doc.googleDocId}) dengan versi PRD terbaru dari "${doc.title}".`
+            : `This will replace the entire contents of the linked Google Doc (${doc.googleDocId}) with the current PRD "${doc.title}".`
+        }
+        confirmLabel={language === 'id' ? 'Ya, Perbarui Google Doc' : 'Confirm Update'}
+        cancelLabel={copy.library.cancel}
+        onConfirm={handleConfirmedUpdateGoogleDoc}
+        onCancel={() => setConfirmUpdateGDocOpen(false)}
+      />
     </div>
   );
 };

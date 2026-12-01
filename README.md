@@ -10,10 +10,12 @@ AI-powered web application built with React, TypeScript, Tailwind CSS, Express, 
 - **Interactive PRD Editor**: Edit Markdown, live sanitized preview, split-view mode, section-by-section AI regeneration, real-time document search, autosave to `localStorage`, and version history snapshots with one-click restore.
 - **12 AI Engineering & Product Tools**: Generate Complete PRD, Generate Individual Section, Improve PRD, Expand Requirements, Simplify Technical Language, Analyze Product Ideas, Find Missing Requirements, Generate User Stories, Database Schema, API Documentation, Development Tasks, and Technical Specifications.
 - **12 Industry PRD Templates**: SaaS Application, E-commerce, AI Web Application, Mobile Application, Education Platform, Healthcare System, Inventory Management, CRM System, ERP System, Booking System, Marketplace, and Business Management System.
-- **Multi-Format Document Export**:
+- **Multi-Format Document Export & Google Docs**:
   - **Markdown (`.md`)** with Table of Contents & numbered headings
   - **PDF (`.pdf`)** with Cover Page, Table of Contents, numbered headings, typography, and page numbers
   - **Microsoft Word (`.docx`)** with Cover Page, Table of Contents, structured headings, and page numbers
+  - **Google Docs Integration**: Sign in with Google (Firebase Auth), export PRDs as formatted Google Docs, update linked Google Docs with explicit confirmation, and import existing Google Docs into the PRD workflow
+- **AI Auto-Fill PRD Form**: Populate all 13 PRD form fields from a short product idea or the HARRISDEV PRD Generator specification
 - **Dark Mode & Light Mode**: High-contrast Dark Navy default theme with Electric Blue & Cyan accents and clean Light Mode toggle.
 - **Push Notification System**: Native browser Web Notification API integration + in-app Notification Center & toast alerts for generation, autosave, and export events.
 - **Bilingual Support**: Default Bahasa Indonesia UI & PRD output with instant English switch.
