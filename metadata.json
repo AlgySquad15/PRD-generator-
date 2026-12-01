@@ -1,0 +1,6 @@
+{
+  "name": "HARRISDEV PRD GENERATOR",
+  "description": "AI-powered Product Requirements Document generator transforming product ideas into structured, developer-ready 25-section PRDs with Gemini AI, interactive editor, push notifications, dark mode, and PDF/DOCX/Markdown export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
